@@ -1,4 +1,5 @@
-/// Dynamic SQL is an audit boundary: every string here is built with quoted identifiers or literals, and `run_sql` passes the user's SQL on purpose.
+/// Safety: Every SQL string here is built with quoted identifiers or literals; `run_sql` passes
+/// the user's SQL on purpose.
 macro_rules! qs {
     ($sql:expr) => {
         sqlx::query(sqlx::AssertSqlSafe(($sql).to_string()))
@@ -29,7 +30,7 @@ pub struct Page {
 pub struct RunResult {
     pub cols: Vec<String>,
     pub rows: Vec<Vec<String>>,
-    /// Set for DDL/DML; row queries fill `rows` instead.
+    /// Note: Set for DDL/DML; row queries fill `rows` instead.
     pub ok: Option<String>,
 }
 
@@ -61,7 +62,7 @@ fn timeout_msg(budget: std::time::Duration) -> String {
     )
 }
 
-/// `$N` on Postgres, `?` elsewhere.
+/// Note: `$N` on Postgres, `?` elsewhere.
 fn ph(k: EngineKind, i: usize) -> String {
     match k {
         EngineKind::Postgres => format!("${i}"),
@@ -73,7 +74,7 @@ fn ident(k: EngineKind, s: &str) -> String {
     quote_ident(k, s)
 }
 
-/// Postgres always reads `public`, regardless of `search_path`.
+/// Note: Postgres always reads `public`, regardless of `search_path`.
 fn qtable(k: EngineKind, table: &str) -> String {
     match k {
         EngineKind::Postgres => format!("public.{}", ident(k, table)),
@@ -142,7 +143,7 @@ async fn pg_row_estimate(p: &sqlx::PgPool, table: &str) -> Result<Option<usize>,
     .fetch_optional(p)
     .await
     .map_err(e)?;
-    // 0 means "not analyzed yet" as often as "empty", so it cannot drive paging
+    // Why: 0 means "not analyzed yet" as often as "empty", so it cannot drive paging
     Ok(est.filter(|n| *n > 0).map(|n| n as usize))
 }
 
@@ -166,7 +167,7 @@ fn is_row_query(kw: &str) -> bool {
     )
 }
 
-/// A manual BEGIN would strand the pooled connection mid-transaction.
+/// Safety: A manual BEGIN would strand the pooled connection mid-transaction.
 fn is_tx_keyword(kw: &str) -> bool {
     matches!(
         kw,
@@ -279,7 +280,7 @@ async fn sqlite_column_names(p: &sqlx::SqlitePool, sql: &str) -> Result<Vec<Stri
 
 const CONSOLE_ROW_CAP: usize = 500;
 
-// cap rows by wrapping: appending LIMIT turns "... LIMIT 1" into a syntax error
+// Note: cap rows by wrapping: appending LIMIT turns "... LIMIT 1" into a syntax error
 fn cap_select(sql: &str) -> String {
     format!("SELECT * FROM ({sql}) AS capped LIMIT {CONSOLE_ROW_CAP}")
 }
@@ -297,7 +298,7 @@ enum Scan {
     BlockComment,
 }
 
-// Counts top-level statements; `escapes` is MySQL, where \' does not close a string.
+// Note: Counts top-level statements; `escapes` is MySQL, where \' does not close a string.
 fn statement_count(sql: &str, escapes: bool) -> usize {
     let mut n = 1;
     let mut st = Scan::Code;
@@ -352,7 +353,7 @@ fn code_step(st: Scan, c: char, n: &mut usize) -> Scan {
     }
 }
 
-/// Words outside comments and strings, so a keyword in a literal is not read.
+/// Why: Words outside comments and strings, so a keyword in a literal is not read.
 fn code_words(sql: &str, escapes: bool) -> Vec<String> {
     let mut words = Vec::new();
     let mut cur = String::new();
@@ -419,24 +420,24 @@ async fn mysql_pool(url: &str) -> Result<sqlx::MySqlPool, String> {
 }
 
 async fn sqlite_pool(conn: &crate::config::Conn) -> Result<sqlx::SqlitePool, String> {
-    // Passed as a path, never through URL parsing, so Windows drive letters survive.
+    // Why: Passed as a path, never through URL parsing, so Windows drive letters survive.
     let opts = if conn.memory {
         SqliteConnectOptions::from_str("sqlite::memory:").map_err(e)?
     } else {
         let path = conn.path.clone().unwrap_or_else(|| ":memory:".into());
-        // Only an explicit sqlite: scheme may create the file.
+        // Safety: Only an explicit sqlite: scheme may create the file.
         SqliteConnectOptions::new()
             .filename(path)
             .create_if_missing(conn.create)
     };
-    // One connection for :memory:; a pool of five would open five empty databases.
+    // Safety: One connection for :memory:; a pool of five would open five empty databases.
     let max = if conn.memory { 1 } else { 5 };
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(max)
         .connect_with(opts)
         .await
         .map_err(e)?;
-    // A 0-byte file would be refused on the next bare open, so write the header.
+    // Why: A 0-byte file would be refused on the next bare open, so write the header.
     if conn.create
         && !conn.memory
         && conn
@@ -450,7 +451,7 @@ async fn sqlite_pool(conn: &crate::config::Conn) -> Result<sqlx::SqlitePool, Str
 }
 
 impl Engine {
-    /// Fails after the budget so a slow server cannot hang the UI.
+    /// Safety: Fails after the budget so a slow server cannot hang the UI.
     pub async fn connect(conn: &crate::config::Conn) -> Result<Engine, String> {
         let budget = CONNECT_BUDGET;
         let r = match tokio::time::timeout(budget, Engine::connect_inner(conn)).await {
@@ -474,7 +475,7 @@ impl Engine {
         })
     }
 
-    /// Postgres falls back to a database named after the user, so show what opened.
+    /// Why: Postgres falls back to a database named after the user, so show what opened.
     pub async fn db_label(&self) -> String {
         match self {
             Engine::Postgres(p) => {
@@ -615,7 +616,7 @@ impl Engine {
         Ok(n.max(0) as usize)
     }
 
-    /// Catalogue estimate with an exact fallback; SQLite always counts exactly.
+    /// Note: Catalogue estimate with an exact fallback; SQLite always counts exactly.
     pub async fn count_estimate(&self, table: &str) -> Result<(usize, bool), String> {
         let est = match self {
             Engine::Postgres(p) => pg_row_estimate(p, table).await?,
@@ -628,7 +629,7 @@ impl Engine {
         }
     }
 
-    /// One statement only; results are capped at 500 rows.
+    /// Note: One statement only; results are capped at 500 rows.
     pub async fn run_sql(&self, sql_in: &str) -> Result<RunResult, String> {
         let sql = sql_in.trim();
         let sql = sql.strip_suffix(';').unwrap_or(sql);
@@ -642,7 +643,7 @@ impl Engine {
             );
         }
         let kw = first_keyword(sql, escapes);
-        // A manual BEGIN would strand the pooled connection mid-transaction.
+        // Safety: A manual BEGIN would strand the pooled connection mid-transaction.
         if is_tx_keyword(&kw) {
             return Err(
                 "the console runs one statement at a time; C-s applies your edits in a transaction"
@@ -660,7 +661,8 @@ impl Engine {
         query_rows(self, sql, &kw).await
     }
 
-    /// One transaction; each update carries the old cell in its WHERE, so a concurrent change aborts the batch.
+    /// Safety: One transaction; each update carries the old cell in its WHERE, so a concurrent
+    /// change aborts the batch.
     /// shortcut: deletes are by PK and are not checked against a concurrent change.
     pub async fn save(
         &self,
@@ -677,7 +679,8 @@ impl Engine {
         })
     }
 }
-// sqlx types differ per engine, so each engine keeps its own steps; the SQL comes from the builders above.
+// Why: sqlx types differ per engine, so each engine keeps its own steps; the SQL comes from the
+// builders above.
 fn pk_pred(k: EngineKind, pkc: &str, pk: &str) -> String {
     if pk.is_empty() {
         format!("{pkc} IS NULL")
@@ -694,7 +697,8 @@ fn conflict_msg(pk: &str, col: &str) -> String {
     )
 }
 
-/// The old value is in the WHERE, so check and write are atomic; an empty original accepts NULL or ''.
+/// Safety: The old value is in the WHERE, so check and write are atomic; an empty original
+/// accepts NULL or ''.
 fn update_sql(
     k: EngineKind,
     t: &str,
@@ -936,7 +940,7 @@ async fn mysql_insert(
     let k = EngineKind::MySql;
     let t = qtable(k, table);
     let pkc = ident(k, pk_col);
-    // explicit pk: LAST_INSERT_ID() stays 0 here, so the draft IS the identity
+    // Why: explicit pk: LAST_INSERT_ID() stays 0 here, so the draft is the identity
     match draft_pk(draft) {
         Some(pk) => {
             let ins = format!("INSERT INTO {t} ({pkc}) VALUES ({})", quote_literal(k, pk));
@@ -1074,7 +1078,8 @@ async fn sqlite_insert(
     Ok(n.to_string())
 }
 
-// sqlx's row traits are per-database, so each helper exists three times; copying is cheaper than deduping.
+// Why: sqlx's row traits are per-database, so each helper exists three times; copying is
+// cheaper than deduping.
 use sqlx::postgres::PgRow;
 use sqlx::mysql::MySqlRow;
 use sqlx::sqlite::SqliteRow;
@@ -1115,7 +1120,7 @@ fn cast_li(rs: &[SqliteRow]) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// Tries String, i64, f64, then bytes; shortcut: a u64 beyond i64 shows in float form.
+/// Note: Tries String, i64, f64, then bytes; shortcut: a u64 beyond i64 shows in float form.
 fn decode_pg(rs: &[PgRow]) -> Vec<Vec<String>> {
     rs.iter()
         .map(|r| {
@@ -1226,7 +1231,7 @@ mod tests {
     use crate::edit::Edit;
     use sqlx::sqlite::SqlitePoolOptions;
 
-    // The console refuses multi-statement text, so tests split their scripts.
+    // Test: The console refuses multi-statement text, so tests split their scripts.
     async fn script(e: &Engine, sql: &str) {
         for stmt in sql.split(';') {
             if !stmt.trim().is_empty() {
@@ -1235,7 +1240,7 @@ mod tests {
         }
     }
 
-    /// One connection, so the in-memory database is shared across statements.
+    /// Test: One connection, so the in-memory database is shared across statements.
     async fn mem() -> Engine {
         let opts = SqliteConnectOptions::from_str("sqlite::memory:").unwrap();
         let pool = SqlitePoolOptions::new().max_connections(1).connect_with(opts).await.unwrap();
@@ -1279,7 +1284,7 @@ mod tests {
         let page = e.fetch_page("t", &cols, None, 100, 0).await.unwrap();
         assert_eq!(page.rows[0][1], "a2");
 
-        // a verdict against a stale original must abort, not overwrite
+        // Test: a verdict against a stale original must abort, not overwrite
         let err = e
             .save(
                 "t",
@@ -1296,7 +1301,7 @@ mod tests {
 
         let rep = e.save("t", "id", &[], &["2".into()], &[Some("42".into()), None]).await.unwrap();
         assert_eq!(rep.deletes, 1);
-        // sqlite rowid after an explicit 42 is 43 (max+1)
+        // Test: sqlite rowid after an explicit 42 is 43 (max+1)
         assert_eq!(rep.inserts, vec!["42".to_string(), "43".to_string()]);
         assert_eq!(e.count("t").await.unwrap(), 3);
         let page = e.fetch_page("t", &cols, Some(("id".into(), false)), 100, 0).await.unwrap();
@@ -1308,7 +1313,7 @@ mod tests {
         let e = mem().await;
         e.run_sql("INSERT INTO t (id, name, score) VALUES (9, NULL, NULL)").await.unwrap();
 
-        // The grid shows NULL as "", so an empty snapshot must match a NULL cell.
+        // Test: The grid shows NULL as "", so an empty snapshot must match a NULL cell.
         let rep = e
             .save(
                 "t",
@@ -1328,7 +1333,7 @@ mod tests {
         let r = e.run_sql("SELECT name FROM t WHERE id = 9").await.unwrap();
         assert_eq!(r.rows[0][0], "filled");
 
-        // a non-empty snapshot against a NULL cell is still a conflict
+        // Test: a non-empty snapshot against a NULL cell is still a conflict
         e.run_sql("UPDATE t SET name = NULL WHERE id = 9").await.unwrap();
         let err = e
             .save(
@@ -1351,7 +1356,7 @@ mod tests {
     #[tokio::test]
     async fn count_estimate_reports_exact_for_sqlite() {
         let e = mem().await;
-        // sqlite has no catalogue statistic to trust, so this is exact
+        // Test: sqlite has no catalogue statistic to trust, so this is exact
         assert_eq!(e.count_estimate("t").await.unwrap(), (2, false));
     }
 
@@ -1382,7 +1387,7 @@ mod tests {
         assert_eq!(statement_count("select 1; select 2", false), 2);
         assert_eq!(statement_count("select 1 -- ; ignored\n", false), 1);
         assert_eq!(statement_count(r#"select "a;b""#, false), 1);
-        // a trailing semicolon counts, and run_sql strips it before counting
+        // Test: a trailing semicolon counts, and run_sql strips it before counting
         assert_eq!(statement_count("select 1;", false), 2);
     }
 
@@ -1390,7 +1395,7 @@ mod tests {
     fn statement_scan_ignores_comments() {
         assert_eq!(statement_count("select 1 /* a ; b */", false), 1);
         assert_eq!(statement_count("select 1; /* x */ select 2", false), 2);
-        // a quote cannot open a comment: a -- inside a string is text
+        // Test: a quote cannot open a comment: a -- inside a string is text
         assert_eq!(statement_count("select '--'", false), 1);
     }
 
@@ -1419,7 +1424,7 @@ mod tests {
             "UPDATE t SET a = 1 WHERE id = 1",
             "delete from t where id = 2",
             "select 'update t set a = 1'",
-            // an identifier that starts with a keyword is not that keyword
+            // Test: an identifier that starts with a keyword is not that keyword
             "delete_note from t",
         ] {
             assert!(!destructive_without_where(sql, false), "{sql}");
@@ -1431,7 +1436,7 @@ mod tests {
         assert!(is_read_sql("select 1", false));
         assert!(is_read_sql("  WITH x AS (SELECT 1) SELECT * FROM x", false));
         assert!(is_read_sql("PRAGMA table_info(t)", false));
-        // a leading comment must not hide the keyword
+        // Test: a leading comment must not hide the keyword
         assert!(is_read_sql("-- note\nSELECT 1", false));
         assert!(!is_read_sql("update t set a = 1", false));
         assert!(!is_read_sql("drop table t", false));
@@ -1457,7 +1462,7 @@ mod tests {
     fn the_old_value_is_part_of_the_update() {
         let sql = update_sql(EngineKind::Sqlite, "t", "c", "new", "id", "1", "old");
         assert!(sql.contains("WHERE id = '1' AND CAST(\"c\" AS TEXT) = 'old'"), "{sql}");
-        // NULL and '' both read as an empty cell, so an empty original accepts either
+        // Test: NULL and '' both read as an empty cell, so an empty original accepts either
         let sql = update_sql(EngineKind::Sqlite, "t", "c", "new", "id", "1", "");
         assert!(sql.contains("(\"c\" IS NULL OR CAST(\"c\" AS TEXT) = '')"), "{sql}");
     }
@@ -1465,7 +1470,7 @@ mod tests {
     #[tokio::test]
     async fn a_select_with_a_user_limit_run_from_the_console() {
         let e = mem().await;
-        // the old append path made this "... LIMIT 1 LIMIT 500": a syntax error
+        // Test: the old append path made this "... LIMIT 1 LIMIT 500": a syntax error
         let r = e.run_sql("SELECT id FROM t LIMIT 1").await.unwrap();
         assert_eq!(r.rows.len(), 1);
         assert_eq!(r.rows[0][0], "1");
@@ -1474,7 +1479,7 @@ mod tests {
     #[tokio::test]
     async fn multiple_statements_are_refused_with_a_clear_message() {
         let e = mem().await;
-        // The Postgres path wraps the query, so a second statement would be a syntax error.
+        // Test: The Postgres path wraps the query, so a second statement is a syntax error.
         let err = e.run_sql("SELECT 1; SELECT 2").await.unwrap_err();
         assert!(err.contains("one statement"), "{err}");
         let r = e.run_sql("SELECT ';' AS x").await.unwrap();
@@ -1492,7 +1497,7 @@ mod tests {
 
     #[tokio::test]
     async fn sqlite_file_path_roundtrip() {
-        // A real path must open through Engine::connect, not URL parsing.
+        // Test: A real path must open through Engine::connect, not URL parsing.
         let dir = std::env::temp_dir();
         let file = dir.join(format!("ru-sqlmux-test-{}.db", std::process::id()));
         let dsn = file.to_string_lossy().to_string();
@@ -1521,7 +1526,7 @@ mod tests {
 
     #[tokio::test]
     async fn sqlite_scheme_creates_a_real_file() {
-        // A 0-byte file would be refused on the next bare open, so keep a real header.
+        // Test: A 0-byte file would be refused on the next bare open, so keep a real header.
         let dir = std::env::temp_dir();
         let file = dir.join(format!("ru-sqlmux-new-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&file);

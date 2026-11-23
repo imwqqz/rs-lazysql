@@ -3,7 +3,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-/// A file without this header is not a database, so a bare path to it is refused.
+/// Safety: A file without this header is not a database, so a bare path to it is refused.
 const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 
 fn looks_like_sqlite(path: &Path) -> bool {
@@ -19,10 +19,10 @@ pub struct ConnDef {
     pub dsn: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default: Option<bool>,
-    /// Refuses cell saves and non-row SQL from the console.
+    /// Safety: Refuses cell saves and non-row SQL from the console.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub readonly: Option<bool>,
-    /// Wall clock for one background job, in seconds (default 30).
+    /// Note: Wall clock for one background job, in seconds (default 30).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub query_timeout: Option<u64>,
 }
@@ -32,7 +32,7 @@ impl ConnDef {
         self.readonly.unwrap_or(false)
     }
 
-    /// A profile that sets 0 would time out every job, so the floor is one second.
+    /// Why: A profile that sets 0 would time out every job, so the floor is one second.
     pub fn timeout(&self) -> std::time::Duration {
         let secs = self.query_timeout.unwrap_or(crate::db::QUERY_BUDGET.as_secs());
         std::time::Duration::from_secs(secs.max(1))
@@ -52,22 +52,24 @@ pub enum EngineKind {
     Sqlite,
 }
 
-/// DSN plus resolved engine; `env:VAR` segments are expanded from the environment.
+/// Note: DSN plus resolved engine; `env:VAR` segments are expanded from the environment.
 #[derive(Clone, Debug)]
 pub struct Conn {
     pub kind: EngineKind,
     pub url: String,
-    /// SQLite only; kept out of `url` so Windows drive letters never go through URL parsing.
+    /// Safety: SQLite only; kept out of `url` so Windows drive letters never go through URL
+    /// parsing.
     pub path: Option<PathBuf>,
     pub memory: bool,
-    /// SQLite only: only a `sqlite:` DSN may create the file, so a typo in a
-    /// bare path cannot invent a database.
+    /// Safety: SQLite only: only a `sqlite:` DSN may create the file, so a typo in a bare path
+    /// cannot invent a database.
     pub create: bool,
     pub db_name: Option<String>,
 }
 
 impl Conn {
-    /// Parses a DSN, expands `env:VAR`, and refuses a server DSN or bare path that cannot open.
+    /// Safety: Parses a DSN, expands `env:VAR`, and refuses a server DSN or bare path that
+    /// cannot open.
     pub fn from_dsn(dsn: &str) -> Result<Self, String> {
         let dsn = expand_env(dsn)?;
         let dsn = dsn.trim();
@@ -124,7 +126,7 @@ impl Conn {
         Ok(Conn { kind, url, path, memory, create, db_name })
     }
 
-    /// Loads profiles from `connections.toml`; a missing file is not an error.
+    /// Note: Loads profiles from `connections.toml`; a missing file is not an error.
     pub fn load_all() -> Result<Vec<ConnDef>, String> {
         let cfg = config_dir().join("connections.toml");
         let Ok(text) = fs::read_to_string(&cfg) else {
@@ -165,7 +167,8 @@ fn host_of(dsn: &str) -> &str {
     host.split(['/', '?', '#']).next().unwrap_or("")
 }
 
-/// Database name from the DSN path; the userinfo is stripped from the right because a password may contain a slash.
+/// Note: Database name from the DSN path; the userinfo is stripped from the right because a
+/// password may contain a slash.
 fn dsn_name(dsn: &str) -> Option<String> {
     let rest = dsn.split_once("://").map(|(_, r)| r).unwrap_or(dsn);
     let host = rest.rsplit_once('@').map(|(_, h)| h).unwrap_or(rest);
@@ -196,7 +199,7 @@ fn expand_env(dsn: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/// DSN with the userinfo replaced, for messages that end up on screen.
+/// Note: DSN with the userinfo replaced, for messages that end up on screen.
 fn redact(dsn: &str) -> String {
     let Some((scheme, rest)) = dsn.split_once("://") else {
         return dsn.to_string();
@@ -232,7 +235,7 @@ mod tests {
         assert!(!fast.is_readonly());
         assert_eq!(fast.timeout().as_secs(), 30);
 
-        // zero would time out every statement at once
+        // Test: zero would time out every statement at once
         let zero: Connections = toml::from_str("[connection.z]\ndsn='x'\nquery_timeout=0\n").unwrap();
         assert_eq!(zero.connection["z"].timeout().as_secs(), 1);
     }
@@ -276,7 +279,7 @@ mod tests {
         let empty = dir.join(format!("ru-sqlmux-empty-{}.db", std::process::id()));
         let text = dir.join(format!("ru-sqlmux-text-{}.db", std::process::id()));
 
-        // a zero byte file is what an accidental "touch a" leaves behind
+        // Test: a zero byte file is what an accidental "touch a" leaves behind
         std::fs::File::create(&empty).unwrap();
         let err = Conn::from_dsn(&empty.to_string_lossy()).expect_err("empty file refused");
         assert!(err.contains("is not a SQLite database"), "{err}");
@@ -309,8 +312,8 @@ mod tests {
 
     #[test]
     fn sqlite_path_kept_out_of_url_parsing() {
-        // drive letters and backslashes must survive, so the path is handed to
-        // the driver as a path, not parsed as a URL
+        // Test: drive letters and backslashes must survive, so the path is handed to the driver
+        // as a path, not parsed as a URL
         let dir = std::env::temp_dir();
         let file = dir.join(format!("ru-sqlmux-path-{}.db", std::process::id()));
         write_sqlite_header(&file);
@@ -330,9 +333,9 @@ mod tests {
             Conn::from_dsn("postgres://me@localhost:5432/app?sslmode=disable").unwrap().db_name.as_deref(),
             Some("app")
         );
-        // no /dbname: Postgres would silently open a DB named after the user
+        // Test: no /dbname: Postgres would silently open a DB named after the user
         assert_eq!(Conn::from_dsn("postgres://me@localhost:5432").unwrap().db_name, None);
-        // a slash inside the password must not become the "database"
+        // Test: a slash inside the password must not become the "database"
         assert_eq!(
             Conn::from_dsn("postgres://me:P/3n@localhost:5432/app").unwrap().db_name.as_deref(),
             Some("app")
@@ -341,7 +344,7 @@ mod tests {
 
     #[test]
     fn env_expand() {
-        // Rust 2024: env mutation is unsafe (process-global)
+        // Test: Rust 2024: env mutation is unsafe (process-global)
         unsafe { std::env::set_var("RUSQLMUX_TEST_PW", "s3cret") };
         let c = Conn::from_dsn("mysql://u:env:RUSQLMUX_TEST_PW@h/db").unwrap();
         assert_eq!(c.url, "mysql://u:s3cret@h/db");
@@ -350,7 +353,7 @@ mod tests {
 
     #[test]
     fn env_marker_at_the_end_of_the_dsn() {
-        // no @, / or whitespace after the marker: the old slice ran past the end
+        // Test: no @, / or whitespace after the marker: the old slice ran past the end
         unsafe { std::env::set_var("RUSQLMUX_TAIL_PW", "pw") };
         let c = Conn::from_dsn("postgres://u@h/db?password=env:RUSQLMUX_TAIL_PW").unwrap();
         assert!(c.url.ends_with("password=pw"), "{}", c.url);

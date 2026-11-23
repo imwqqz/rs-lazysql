@@ -27,8 +27,8 @@ fn read_events(tx: std::sync::mpsc::Sender<Event>) {
     }
 }
 
-/// Default profile from `connections.toml`, or the first one when nothing is
-/// marked `default`; its read-only and timeout flags come with it.
+/// Note: Default profile from `connections.toml`, or the first one when nothing is marked
+/// `default`; its read-only and timeout flags come with it.
 fn ru_sqlmux_load_default() -> Result<config::ConnDef, String> {
     let defs = config::Conn::load_all()?;
     let at = defs.iter().position(|c| c.default.unwrap_or(false)).unwrap_or(0);
@@ -37,8 +37,8 @@ fn ru_sqlmux_load_default() -> Result<config::ConnDef, String> {
         .ok_or_else(|| "no saved connections".to_string())
 }
 
-/// Restores the terminal on every exit path; without it a crash leaves the
-/// shell without echo or cursor.
+/// Safety: Restores the terminal on every exit path; without it a crash leaves the shell without
+/// echo or cursor.
 struct TermGuard;
 
 impl Drop for TermGuard {
@@ -74,8 +74,7 @@ async fn main() -> std::io::Result<()> {
     Ok(())
 }
 
-/// Polls at 20 Hz; the CPU cost is negligible and a slow server still shows a
-/// spinner.
+/// Perf: Polls at 20 Hz; the CPU cost is negligible and a slow server still shows a spinner.
 async fn run(
     mut terminal: ratatui::Terminal<CrosstermBackend<Stdout>>,
     rx: Receiver<Event>,
@@ -84,9 +83,9 @@ async fn run(
 ) {
     loop {
         apply_jobs(&mut done_rx, app);
-        // a job that stopped reporting must not block the UI
+        // Safety: a job that stopped reporting must not block the UI
         app.tick();
-        // a mode change or resize needs every cell repainted, not a diff
+        // Note: a mode change or resize needs every cell repainted, not a diff
         if app.need_clear {
             app.need_clear = false;
             let _ = terminal.clear();
@@ -110,7 +109,7 @@ fn apply_jobs(
     }
 }
 
-/// True means the user asked to quit.
+/// Note: True means the user asked to quit.
 fn handle_input(rx: &Receiver<Event>, app: &mut App) -> bool {
     while let Ok(ev) = rx.try_recv() {
         if let Some(Out::Quit) = app.handle(ev) {

@@ -70,7 +70,7 @@ fn fit_forward(widths: &[usize], budget: usize, start: usize) -> (usize, usize) 
         used += widths[end];
         end += 1;
     }
-    // degenerate: a single wider-than-budget column still shows
+    // Note: degenerate: a single wider-than-budget column still shows
     (start, end.max(start + 1).min(widths.len()))
 }
 
@@ -95,7 +95,7 @@ fn pick_window(widths: &[usize], budget: usize, sel: usize, col_off: usize) -> (
     }
 }
 
-/// Column 0 is frozen; the rest scroll in the width it leaves.
+/// Note: Column 0 is frozen; the rest scroll in the width it leaves.
 fn visible_cols(widths: &[usize], budget: usize, sel: usize, col_off: usize) -> Vec<usize> {
     let avail = budget.saturating_sub(widths[0]);
     let (start, end) = if sel == 0 {
@@ -145,7 +145,7 @@ fn data_row(row: &[String], ri: usize, ctx: &RowCtx<'_>) -> Row<'static> {
     Row::new(cells)
 }
 
-/// A pending insert shows only its PK draft; the other cells stay empty.
+/// Note: A pending insert shows only its PK draft; the other cells stay empty.
 fn ghost_row(gi: usize, data_len: usize, ctx: &RowCtx<'_>) -> Row<'static> {
     let draft = ctx.pending.drafts.get(gi).cloned().unwrap_or_default();
     let cells: Vec<Cell> = ctx
@@ -165,7 +165,7 @@ fn ghost_row(gi: usize, data_len: usize, ctx: &RowCtx<'_>) -> Row<'static> {
     Row::new(cells)
 }
 
-/// A divider between columns, taken from the padding each width already reserves.
+/// Note: A divider between columns, taken from the padding each width already reserves.
 fn with_sep(pos: usize, txt: String) -> String {
     if pos == 0 { txt } else { format!("│{txt}") }
 }

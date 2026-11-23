@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use tui_textarea::TextArea;
 
-/// History records are separated by ASCII RS, so multi-line SQL round-trips.
+/// Why: History records are separated by ASCII RS, so multi-line SQL round-trips.
 const RS: char = '\u{1e}';
 
 /// shortcut: history.txt grows without bound and is read whole at startup;
@@ -21,8 +21,8 @@ fn read_history(path: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Append one statement; a failed write only loses the on-disk copy, never
-/// the in-memory history.
+/// Safety: Append one statement; a failed write only loses the on-disk copy, never the
+/// in-memory history.
 fn write_history(path: &Path, sql: &str) {
     use std::io::Write;
     if let Some(dir) = path.parent() {
@@ -41,7 +41,7 @@ fn write_history(path: &Path, sql: &str) {
 pub struct Console {
     pub ta: TextArea<'static>,
     pub history: Vec<String>,
-    /// history recall cursor; None = composing fresh text
+    /// Note: history recall cursor; None = composing fresh text
     hidx: Option<usize>,
 }
 
@@ -65,7 +65,7 @@ impl Console {
         self.ta.lines().join("\n")
     }
 
-    /// `dir` -1 is older and +1 newer; fresh text starts at the newest.
+    /// Note: `dir` -1 is older and +1 newer; fresh text starts at the newest.
     pub fn recall(&mut self, dir: isize) {
         if self.history.is_empty() {
             return;

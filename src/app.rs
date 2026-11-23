@@ -39,7 +39,7 @@ pub struct TableData {
     pub name: String,
     pub cols: Vec<db::Col>,
     pub pk_idx: Option<usize>,
-    /// Current page; every cell is already cast to text.
+    /// Note: Current page; every cell is already cast to text.
     pub rows: Vec<Vec<String>>,
 }
 
@@ -73,7 +73,7 @@ pub struct OpenPayload {
     pub approx: bool,
 }
 
-/// Background job result; everything that can block runs on a task and reports back here.
+/// Note: Background job result; anything that can block runs on a task and reports back here.
 pub enum Done {
     Connected {
         engine: Arc<Engine>,
@@ -81,7 +81,7 @@ pub enum Done {
         label: String,
         notice: Option<String>,
     },
-    /// `opened` re-opens the table that was on screen
+    /// Note: `opened` re-opens the table that was on screen
     Refreshed {
         tables: Vec<String>,
         opened: Option<OpenPayload>,
@@ -94,7 +94,7 @@ pub enum Done {
     },
     Saved {
         msg: String,
-        /// (pk, col, new) edits this job wrote
+        /// Note: (pk, col, new) edits this job wrote
         edits: Vec<(String, String, String)>,
         dels: Vec<String>,
         ghosts: usize,
@@ -126,7 +126,7 @@ pub struct App {
     pub grid: GridState,
     pub page: usize,
     pub total: usize,
-    /// `total` is a catalogue estimate, not an exact count
+    /// Note: `total` is a catalogue estimate, not an exact count
     pub approx: bool,
     sort_col: usize,
     sort_desc: bool,
@@ -136,19 +136,20 @@ pub struct App {
     pub pending: PendingUi,
     cell: Option<CellEdit>,
     confirm: Option<Confirm>,
-    /// SQL held from the console until the no-WHERE confirmation is answered
+    /// Note: SQL held from the console until the no-WHERE confirmation is answered
     pending_sql: Option<String>,
-    /// Profile `readonly = true`: edits and non-row SQL are refused
+    /// Safety: Profile `readonly = true`: edits and non-row SQL are refused
     readonly: bool,
-    /// Per-job wall clock from the profile, defaulting to `db::QUERY_BUDGET`
+    /// Note: Per-job wall clock from the profile, defaulting to `db::QUERY_BUDGET`
     budget: std::time::Duration,
     pub msg: String,
     pub err: String,
     pub help: bool,
-    /// Database actually opened, shown in the sidebar title
+    /// Note: the database that was opened, shown in the sidebar title.
     label: String,
     target: String,
-    /// Next frame must repaint every cell; a shape change or resize invalidates ratatui's diff.
+    /// Note: Next frame must repaint every cell; a shape change or resize invalidates ratatui's
+    /// diff.
     pub need_clear: bool,
 }
 
@@ -217,7 +218,7 @@ impl App {
         self.job = Some(handle);
     }
 
-    // A new id also invalidates a stopped job's late result.
+    // Note: A new id also invalidates a stopped job's late result.
     fn fresh_job_id(&mut self) -> u64 {
         let id = self.job_seq;
         self.job_seq += 1;
@@ -259,7 +260,7 @@ impl App {
         }
     }
 
-    /// Starts a connect on a task; the DSN is validated first, so a bad one fails at once.
+    /// Note: Starts a connect on a task; the DSN is validated first, so a bad one fails at once.
     pub fn enqueue_connect(&mut self, dsn: &str, def: Option<&ConnDef>) {
         if self.busy {
             self.refuse("still connecting");
@@ -355,7 +356,7 @@ impl App {
         let name = td.name.clone();
         let cols = td.cols.clone();
         let page = self.page;
-        // Keep the known total; recounting here would run COUNT(*) on every turn.
+        // Perf: Keep the known total; recounting here would run COUNT(*) on every turn.
         let (total, approx) = (self.total, self.approx);
         self.spawn_job(async move {
             match engine.fetch_page(&name, &cols, order, PAGE, page * PAGE).await {
@@ -438,12 +439,12 @@ impl App {
             Done::Failed(err) => self.apply_failed(err),
         }
         if was_connected != self.engine.is_some() {
-            // the form and the main UI have different shapes, so repaint from scratch
+            // Why: the form and the main UI have different shapes, so repaint from scratch
             self.need_clear = true;
         }
     }
 
-    // A result whose job was replaced or stopped is dropped.
+    // Note: A result whose job was replaced or stopped is dropped.
     pub fn apply_job(&mut self, id: u64, done: Done) {
         if id == self.job_id {
             self.apply(done);
@@ -505,7 +506,7 @@ impl App {
         consumed_ghosts: usize,
     ) {
         self.msg = msg;
-        // Remove only what this job wrote; anything typed meanwhile stays pending.
+        // Note: Remove only what this job wrote; anything typed meanwhile stays pending.
         for (pk, col, saved) in consumed {
             self.forget_consumed_edit(&pk, &col, &saved);
         }
@@ -516,12 +517,12 @@ impl App {
         if consumed_ghosts > 0 && self.pending.drafts.len() >= consumed_ghosts {
             self.pending.drafts.drain(0..consumed_ghosts);
         }
-        // a page fetch does not recount, so adjust the header total here
+        // Why: a page fetch does not recount, so adjust the header total here
         self.total = self.total.saturating_sub(removed).saturating_add(consumed_ghosts);
         self.enqueue_page();
     }
 
-    /// Drop one consumed edit, or re-base it when the user typed again mid-save.
+    /// Note: Drop one consumed edit, or re-base it when the user typed again mid-save.
     fn forget_consumed_edit(&mut self, pk: &str, col: &str, saved: &str) {
         let Some(m) = self.pending.edits.get_mut(pk) else { return };
         if let Some((orig, cur)) = m.get_mut(col) {
@@ -543,7 +544,7 @@ impl App {
     }
 
     fn apply_failed(&mut self, err: String) {
-        // on the form, say that the connection itself failed
+        // Note: on the form, say that the connection itself failed
         self.err = if self.engine.is_none() && !err.starts_with("list tables") {
             format!("cannot connect: {err}")
         } else {
@@ -609,7 +610,7 @@ impl App {
         let (row, col) = self.grid.sel;
         let n_rows = self.td.as_ref().map_or(0, |td| td.rows.len());
         if row >= n_rows {
-            // ghost row: only the PK cell is editable before save
+            // Note: ghost row: only the PK cell is editable before save
             let Some(td) = self.td.as_ref() else { return };
             let Some(pkidx) = td.pk_idx else {
                 self.err = "adding rows needs a table with a single-column primary key".into();
@@ -620,7 +621,7 @@ impl App {
                 return;
             }
         } else if self.pk_of_row(row).is_none_or(|s| s.is_empty()) {
-            // an empty key cannot identify the row, and saving would drop the edit
+            // Safety: an empty key cannot identify the row, and saving would drop the edit
             self.err = "this row has no primary key value; it cannot be edited".into();
             return;
         }
@@ -654,7 +655,8 @@ impl App {
             .cloned()
             .unwrap_or_default();
         let m = self.pending.edits.entry(pk.clone()).or_default();
-        // An empty commit writes '' (NULL and '' look alike in the grid); `:null` writes a real NULL.
+        // Note: An empty commit writes '' (NULL and '' look alike in the grid); `:null` writes
+        // a real NULL.
         if new == col_orig && !new.is_empty() {
             m.remove(&col_name);
             if m.is_empty() {
@@ -673,7 +675,7 @@ impl App {
         let row = self.grid.sel.0;
         if self.pk_of_row(row).is_none_or(|s| s.is_empty()) {
             if row >= self.td.as_ref().map_or(0, |td| td.rows.len()) {
-                // a ghost is only a local draft, so nothing is deleted on the server
+                // Why: a ghost is only a local draft, so nothing is deleted on the server
                 let gi = row - self.td.as_ref().unwrap().rows.len();
                 self.pending.drafts.remove(gi);
                 
@@ -743,7 +745,8 @@ impl App {
             return;
         }
         let (name, pk_name) = (td.name.clone(), pk_name.to_string());
-        // Remember what this job takes so a later save cannot wipe edits typed meanwhile.
+        // Safety: Remember what this job takes so a later save cannot wipe edits typed
+        // meanwhile.
         let consumed_edits: Vec<(String, String, String)> = edits
             .iter()
             .map(|e| (e.pk.clone(), e.col.clone(), e.new.clone()))
@@ -841,7 +844,7 @@ impl App {
                 self.mouse(m);
                 None
             }
-            // a resize invalidates ratatui's diff bookkeeping
+            // Note: a resize invalidates ratatui's diff bookkeeping
             Event::Resize(_, _) => {
                 self.need_clear = true;
                 None
@@ -890,11 +893,11 @@ impl App {
         }
     }
 
-    /// Keys that work from any pane. `Pass` means the focused pane handles it.
+    /// Note: Keys that work from any pane. `Pass` means the focused pane handles it.
     fn global_key(&mut self, k: &KeyEvent) -> GlobalKey {
         match (k.code, k.modifiers) {
             (KeyCode::Char('c'), KeyModifiers::CONTROL) => {
-                // the same guard as q: a pending edit survives a stray C-c
+                // Safety: the same guard as q: a pending edit survives a stray C-c
                 if self.dirty() {
                     self.confirm = Some(Confirm::Quit);
                     GlobalKey::Handled
@@ -947,7 +950,7 @@ impl App {
         None
     }
 
-    /// Only `y` accepts, plus Enter for the refresh prompt.
+    /// Note: Only `y` accepts, plus Enter for the refresh prompt.
     fn confirm_key(&mut self, k: KeyEvent, mode: Confirm) -> Option<Out> {
         let yes = k.code == KeyCode::Char('y')
             || (k.code == KeyCode::Enter && mode == Confirm::Refresh);
@@ -1012,7 +1015,7 @@ impl App {
             KeyCode::Char('G') => self.sb_sel = len.saturating_sub(1),
             KeyCode::Char('/') => self.filt_in = Some(String::new()),
             KeyCode::Char('q') => {
-                // don't throw away unsaved work on quit
+                // Safety: don't throw away unsaved work on quit
                 if self.dirty() {
                     self.confirm = Some(Confirm::Quit);
                     return None;
@@ -1088,7 +1091,7 @@ impl App {
             }
             KeyCode::Enter if k.modifiers.is_empty() => {
                 let sql = self.con.sql();
-                // a statement that would rewrite or empty a table gets a y/N
+                // Safety: a statement that would rewrite or empty a table gets a y/N
                 let mysql = self.engine.as_ref().is_some_and(|e| e.kind() == EngineKind::MySql);
                 if db::destructive_without_where(&sql, mysql) {
                     self.pending_sql = Some(sql);
@@ -1384,7 +1387,7 @@ impl App {
         let w = 48u16.min(f.area().width / 2);
         let area = centered(f.area(), w, 4);
         f.render_widget(ratatui::widgets::Clear, area);
-        // compute the title before borrowing the textarea mutably
+        // Note: compute the title before borrowing the textarea mutably
         let title = match self.td.as_ref() {
             Some(td) => format!("edit {} [{}]", td.cols[col].name, self.cell_value(row, col)),
             None => "edit".into(),
@@ -1452,7 +1455,7 @@ fn centered(r: Rect, w: u16, h: u16) -> Rect {
     }
 }
 
-/// Only a single-column pk is editable; a composite key stays read-only.
+/// Safety: Only a single-column pk is editable; a composite key stays read-only.
 fn pk_index(cols: &[db::Col]) -> Option<usize> {
     let mut pks = cols.iter().enumerate().filter(|(_, c)| c.pk).map(|(i, _)| i);
     match (pks.next(), pks.next()) {
@@ -1490,7 +1493,7 @@ async fn fetch_open(
         approx,
     })
 }
-// the run loop lives in main.rs (keep app.rs free of terminal/IO plumbing)
+// Why: The run loop lives in main.rs, so app.rs stays free of terminal and IO plumbing.
 
 #[cfg(test)]
 mod tests {
@@ -1517,9 +1520,9 @@ mod tests {
     async fn save_result_keeps_edits_typed_while_it_ran() {
         let mut app = app_with_row();
         let mut row = std::collections::BTreeMap::new();
-        // the job wrote this one, so it is consumed
+        // Test: the job wrote this one, so it is consumed
         row.insert("name".to_string(), ("a".to_string(), "saved".to_string()));
-        // this one was typed while the job ran: kept, re-based on the saved value
+        // Test: this one was typed while the job ran: kept, re-based on the saved value
         row.insert("score".to_string(), ("1".to_string(), "3".to_string()));
         app.pending.edits.insert("1".into(), row);
         app.pending.drafts = vec!["7".into(), "8".into()];
@@ -1551,7 +1554,7 @@ mod tests {
             ghosts: 0,
         });
 
-        // kept, and compared against what the server now holds ("first")
+        // Test: kept, and compared against what the server now holds ("first")
         assert_eq!(app.pending.edits["1"]["name"], ("first".to_string(), "second".to_string()));
     }
 
