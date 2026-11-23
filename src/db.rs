@@ -175,14 +175,15 @@ fn is_tx_keyword(kw: &str) -> bool {
     )
 }
 
-fn first_keyword(sql: &str, escapes: bool) -> String {
+pub fn first_keyword(sql: &str, escapes: bool) -> String {
     code_words(sql, escapes)
         .first()
         .map(|w| w.to_ascii_lowercase())
         .unwrap_or_default()
 }
 
-/// A read-only connection takes row queries only; shortcut: a `WITH ... DELETE` or a mutating `SELECT` still passes.
+/// Safety: A read-only connection takes row queries only; shortcut: a `WITH ... DELETE` or a
+/// mutating `SELECT` still passes.
 pub fn is_read_sql(sql: &str, escapes: bool) -> bool {
     is_row_query(&first_keyword(sql, escapes))
 }
@@ -203,20 +204,21 @@ async fn query_rows(engine: &Engine, sql: &str, kw: &str) -> Result<RunResult, S
     }
 }
 
-/// The query is re-selected with `::text` casts, so the server does the conversion.
+/// Why: The query is re-selected with `::text` casts, so the server does the conversion.
 async fn pg_query_rows(p: &sqlx::PgPool, sql: &str, kw: &str) -> Result<RunResult, String> {
     if !matches!(kw, "select" | "with" | "table" | "values") {
-        // EXPLAIN / SHOW: single text column, decode as-is
+        // Note: EXPLAIN / SHOW: single text column, decode as-is
         let rs = qs!(sql).fetch_all(p).await.map_err(e)?;
         return Ok(RunResult { cols: cols_pg(&rs), rows: decode_pg(&rs), ok: None });
     }
     let names = pg_column_names(p, sql).await?;
     let cast_sql = pg_cast_sql(&names, sql);
     let rs = qs!(&cast_sql).fetch_all(p).await.map_err(e)?;
-    Ok(RunResult { cols: cols_pg(&rs), rows: cast_pg(&rs), ok: None })
+    // Note: `names` keeps the headers when the result has no rows
+    Ok(RunResult { cols: names, rows: cast_pg(&rs), ok: None })
 }
 
-/// Preparing does not execute, so a data-modifying CTE runs once.
+/// Why: Preparing does not execute, so a data-modifying CTE runs once.
 async fn pg_column_names(p: &sqlx::PgPool, sql: &str) -> Result<Vec<String>, String> {
     let stmt = p
         .prepare(sqlx::AssertSqlSafe(sql).into_sql_str())
@@ -256,14 +258,15 @@ async fn mysql_query_rows(p: &sqlx::MySqlPool, sql: &str, kw: &str) -> Result<Ru
     Ok(RunResult { cols, rows: decode_my(&rs), ok: None })
 }
 
-/// Statement metadata keeps the headers when the result is empty.
+/// Note: Statement metadata keeps the headers when the result is empty.
 async fn mysql_column_names(p: &sqlx::MySqlPool, sql: &str) -> Result<Vec<String>, String> {
     let stmt = p.prepare(sqlx::AssertSqlSafe(sql).into_sql_str()).await.map_err(e)?;
     Ok(stmt.columns().iter().map(|c| c.name().to_string()).collect())
 }
 
 async fn sqlite_query_rows(p: &sqlx::SqlitePool, sql: &str, kw: &str) -> Result<RunResult, String> {
-    let capped = if matches!(kw, "select" | "with" | "table" | "values") {
+    // Why: `TABLE t` cannot be wrapped as a subquery, so it runs uncapped
+    let capped = if matches!(kw, "select" | "with" | "values") {
         cap_select(sql)
     } else {
         sql.to_string()
@@ -388,17 +391,20 @@ fn flush_word(words: &mut Vec<String>, cur: &mut String) {
     }
 }
 
-/// UPDATE/DELETE with no WHERE; shortcut: a `WITH ... DELETE` or a WHERE in a subquery is missed.
+/// Note: UPDATE/DELETE/TRUNCATE with no WHERE; shortcut: a `WITH ... DELETE` or a WHERE in a
+/// subquery is missed.
 pub fn destructive_without_where(sql: &str, escapes: bool) -> bool {
     let words = code_words(sql, escapes);
     let Some(first) = words.first() else { return false };
-    let dml = first.eq_ignore_ascii_case("update") || first.eq_ignore_ascii_case("delete");
+    let dml = first.eq_ignore_ascii_case("update")
+        || first.eq_ignore_ascii_case("delete")
+        || first.eq_ignore_ascii_case("truncate");
     dml && !words.iter().any(|w| w.eq_ignore_ascii_case("where"))
 }
 
-const CONNECT_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
+pub const CONNECT_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
 
-// One job's wall clock; the server may still finish a timed-out statement.
+// Note: One job's wall clock; the server may still finish a timed-out statement.
 pub const QUERY_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 
 async fn pg_pool(url: &str) -> Result<sqlx::PgPool, String> {
@@ -718,6 +724,12 @@ fn update_sql(
     format!("UPDATE {t} SET {c} = {v} WHERE {} AND {old}", pk_pred(k, pkc, pk))
 }
 
+/// Note: MySQL reports 0 affected rows when the value is unchanged, so a NULL -> NULL edit is
+/// not a conflict; the WHERE already matched the row.
+fn update_ok(n: u64, ed: &Edit) -> bool {
+    n == 1 || (n == 0 && ed.new == ":null" && ed.orig.is_empty())
+}
+
 fn delete_sql(k: EngineKind, t: &str, pkc: &str, pk: &str) -> String {
     format!("DELETE FROM {t} WHERE {}", pk_pred(k, pkc, pk))
 }
@@ -798,7 +810,7 @@ async fn pg_update(
         .await
         .map_err(|err| format!("save update: {err}"))?
         .rows_affected();
-    if n == 1 { Ok(()) } else { Err(conflict_msg(&ed.pk, &ed.col)) }
+    if update_ok(n, ed) { Ok(()) } else { Err(conflict_msg(&ed.pk, &ed.col)) }
 }
 
 async fn pg_delete(
@@ -913,7 +925,7 @@ async fn mysql_update(
         .await
         .map_err(|err| format!("save update: {err}"))?
         .rows_affected();
-    if n == 1 { Ok(()) } else { Err(conflict_msg(&ed.pk, &ed.col)) }
+    if update_ok(n, ed) { Ok(()) } else { Err(conflict_msg(&ed.pk, &ed.col)) }
 }
 
 async fn mysql_delete(
@@ -1036,7 +1048,7 @@ async fn sqlite_update(
         .await
         .map_err(|err| format!("save update: {err}"))?
         .rows_affected();
-    if n == 1 { Ok(()) } else { Err(conflict_msg(&ed.pk, &ed.col)) }
+    if update_ok(n, ed) { Ok(()) } else { Err(conflict_msg(&ed.pk, &ed.col)) }
 }
 
 async fn sqlite_delete(
@@ -1410,7 +1422,8 @@ mod tests {
         for sql in [
             "update t set a = 1",
             "DELETE FROM t",
-            // a keyword in a literal or a comment is not a WHERE
+            "TRUNCATE TABLE t",
+            // Test: a keyword in a literal or a comment is not a WHERE
             "update t set note = 'where x'",
             "-- delete from t where id=1\nupdate t set a=1",
         ] {
@@ -1550,11 +1563,27 @@ mod tests {
         let _ = std::fs::remove_file(&file);
     }
 
+    #[test]
+    fn a_null_to_null_update_is_not_a_conflict() {
+        let ed = |orig: &str, new: &str| Edit {
+            pk: "1".into(),
+            col: "c".into(),
+            orig: orig.into(),
+            new: new.into(),
+        };
+        assert!(update_ok(1, &ed("old", "new")));
+        // Test: MySQL reports 0 affected rows when the value is unchanged
+        assert!(update_ok(0, &ed("", ":null")));
+        // Test: 0 rows with a real change means the row moved or vanished
+        assert!(!update_ok(0, &ed("old", "new")));
+        assert!(!update_ok(2, &ed("old", "new")));
+    }
+
     #[tokio::test]
     async fn console_sql_paths() {
         let e = mem().await;
 
-        // A row query decodes by value, not by cast.
+        // Test: A row query decodes by value, not by cast.
         let r = e.run_sql("SELECT id, name FROM t ORDER BY id").await.unwrap();
         assert_eq!(r.cols, vec!["id", "name"]);
         assert_eq!(r.rows[0], vec!["1".to_string(), "a".to_string()]);

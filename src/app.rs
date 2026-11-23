@@ -108,14 +108,16 @@ pub struct App {
     pub engine: Option<Arc<Engine>>,
     done_tx: tokio::sync::mpsc::UnboundedSender<(u64, Done)>,
     pub busy: bool,
-    /// Start of the in-flight job, for the stall watchdog.
+    /// Note: Start of the in-flight job, for the stall watchdog.
     busy_since: Option<std::time::Instant>,
-    /// The in-flight job, kept so C-g can stop it.
+    /// Note: The in-flight job's budget, which may differ from the profile's (connect).
+    job_budget: std::time::Duration,
+    /// Note: The in-flight job, kept so C-g can stop it.
     job: Option<tokio::task::JoinHandle<()>>,
-    /// Current job id; a result with a stale id is dropped.
+    /// Note: Current job id; a result with a stale id is dropped.
     job_id: u64,
     job_seq: u64,
-    /// Why the last key was refused; drawn only while `busy`.
+    /// Note: Why the last key was refused; drawn only while `busy`.
     busy_note: String,
     tables: Vec<String>,
     filt_in: Option<String>,
@@ -163,6 +165,7 @@ impl App {
             done_tx,
             busy: false,
             busy_since: None,
+            job_budget: db::QUERY_BUDGET,
             job: None,
             job_id: 0,
             job_seq: 0,
@@ -197,13 +200,22 @@ impl App {
         }
     }
 
-    // Runs under the job budget and always reports back; C-g can stop it.
+    // Note: Runs under the job budget and always reports back; C-g can stop it.
     fn spawn_job(&mut self, fut: impl std::future::Future<Output = Done> + Send + 'static) {
+        let budget = self.budget;
+        self.spawn_job_with_budget(budget, fut);
+    }
+
+    fn spawn_job_with_budget(
+        &mut self,
+        budget: std::time::Duration,
+        fut: impl std::future::Future<Output = Done> + Send + 'static,
+    ) {
         self.busy = true;
         self.busy_since = Some(std::time::Instant::now());
+        self.job_budget = budget;
         self.busy_note.clear();
         let id = self.fresh_job_id();
-        let budget = self.budget;
         let tx = self.done_tx.clone();
         let handle = tokio::spawn(async move {
             let done = match tokio::time::timeout(budget, fut).await {
@@ -230,7 +242,16 @@ impl App {
         self.busy_note = format!("{what}: wait, or C-g to stop");
     }
 
-    // A stopped save usually rolls back, but the server may still finish it.
+    /// Safety: A read-only profile refuses edits up front, so `dirty()` never asks about work
+    /// that cannot be saved.
+    fn readonly_blocks(&mut self) -> bool {
+        if self.readonly {
+            self.err = "this connection is read-only: edits are disabled".into();
+        }
+        self.readonly
+    }
+
+    // Note: A stopped save usually rolls back, but the server may still finish it.
     fn abort_job(&mut self) {
         if let Some(handle) = self.job.take() {
             handle.abort();
@@ -246,12 +267,12 @@ impl App {
         self.msg = "stopped".into();
     }
 
-    // A job that stopped reporting must not block the UI.
+    // Safety: A job that stopped reporting must not block the UI.
     pub fn tick(&mut self) {
         const SLACK: std::time::Duration = std::time::Duration::from_secs(5);
         if self
             .busy_since
-            .is_some_and(|t0| t0.elapsed() > self.budget + SLACK)
+            .is_some_and(|t0| t0.elapsed() > self.job_budget + SLACK)
         {
             self.abort_job();
             self.err =
@@ -279,12 +300,14 @@ impl App {
         self.readonly = def.is_some_and(ConnDef::is_readonly);
         self.budget = def.map_or(db::QUERY_BUDGET, ConnDef::timeout);
         self.target = target_label(&conn);
-        self.spawn_job(async move {
+        // Why: connect has its own budget; a short profile timeout must not cut it
+        let budget = self.budget.max(db::CONNECT_BUDGET);
+        self.spawn_job_with_budget(budget, async move {
             let engine = match Engine::connect(&conn).await {
                 Err(err) => return Done::Failed(err),
                 Ok(engine) => Arc::new(engine),
             };
-            // Postgres falls back to a database named after the user when the DSN omits one
+            // Note: Postgres uses a database named after the user when the DSN omits one.
             let label = match conn.kind {
                 crate::config::EngineKind::Sqlite => {
                     conn.url.trim_start_matches("sqlite:").to_string()
@@ -603,6 +626,9 @@ impl App {
     }
 
     fn open_cell(&mut self) {
+        if self.readonly_blocks() {
+            return;
+        }
         if self.busy {
             self.refuse("still loading");
             return;
@@ -668,6 +694,9 @@ impl App {
     }
 
     fn toggle_delete(&mut self) {
+        if self.readonly_blocks() {
+            return;
+        }
         if self.busy {
             self.refuse("still loading");
             return;
@@ -692,6 +721,9 @@ impl App {
     }
 
     fn add_ghost(&mut self) {
+        if self.readonly_blocks() {
+            return;
+        }
         if self.busy {
             self.refuse("still loading");
             return;
@@ -863,14 +895,15 @@ impl App {
         if let Some(mode) = self.confirm {
             return self.confirm_key(k, mode);
         }
-        // the help box swallows keys; C-c keeps its usual quit behavior
+        // Note: the help box swallows keys; C-c keeps its usual quit behavior
         if self.help {
             if matches!(k.code, KeyCode::Esc | KeyCode::Char('?')) {
                 self.help = false;
                 return None;
             }
             if k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
-                self.help = false; // let the quit path ask below
+                // Note: closing help lets the quit path below ask.
+                self.help = false;
             } else {
                 return None;
             }
@@ -1403,11 +1436,11 @@ impl App {
             Confirm::Refresh => "discard unsaved changes and refresh? [y/N]".to_string(),
             Confirm::Quit => "discard unsaved changes and quit? [y/N]".to_string(),
             Confirm::Destructive => {
+                let mysql = self.engine.as_ref().is_some_and(|e| e.kind() == EngineKind::MySql);
                 let kw = self
                     .pending_sql
                     .as_deref()
-                    .and_then(|s| s.split_whitespace().next())
-                    .map(str::to_ascii_uppercase)
+                    .map(|s| confirm_word(s, mysql))
                     .unwrap_or_else(|| "statement".into());
                 format!("run {kw} with no WHERE clause? [y/N]")
             }
@@ -1427,7 +1460,13 @@ impl App {
     }
 }
 
-/// A safe file stem in the working directory, so `..` cannot escape it.
+/// Note: The first real keyword, ignoring a leading comment, for the confirm prompt.
+fn confirm_word(sql: &str, mysql: bool) -> String {
+    let kw = db::first_keyword(sql, mysql).to_ascii_uppercase();
+    if kw.is_empty() { "statement".into() } else { kw }
+}
+
+/// Safety: A safe file stem in the working directory, so `..` cannot escape it.
 fn export_path(table: &str) -> std::path::PathBuf {
     let stem: String = table
         .chars()
@@ -1600,11 +1639,13 @@ mod tests {
     #[tokio::test]
     async fn a_stopped_jobs_result_cannot_clear_the_next_job() {
         let mut app = app_with_row();
-        let stale = app.fresh_job_id(); // the job the user stops
+        // Test: the job the user stops.
+        let stale = app.fresh_job_id();
         app.busy = true;
         app.busy_since = Some(std::time::Instant::now());
         app.abort_job();
-        app.busy = true; // the next job takes a newer id
+        // Test: the next job takes a newer id.
+        app.busy = true;
         app.busy_since = Some(std::time::Instant::now());
 
         app.apply_job(stale, Done::Failed("late".into()));
@@ -1759,6 +1800,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_readonly_profile_refuses_edits_up_front() {
+        let mut app = app_with_row();
+        app.readonly = true;
+        app.grid.sel = (0, 1);
+        app.open_cell();
+        assert!(app.cell.is_none());
+        app.add_ghost();
+        assert!(app.pending.drafts.is_empty());
+        app.toggle_delete();
+        assert!(app.pending.deletes.is_empty());
+        assert!(!app.dirty(), "no dead edits to discard on quit");
+        assert!(app.err.contains("read-only"), "{}", app.err);
+    }
+
+    #[test]
+    fn the_destructive_prompt_names_the_keyword_after_a_comment() {
+        assert_eq!(confirm_word("-- cleanup\nDELETE FROM t", false), "DELETE");
+        assert_eq!(confirm_word("truncate table t", false), "TRUNCATE");
+        assert_eq!(confirm_word("/* x */ update t set a = 1", false), "UPDATE");
+    }
+
+    #[tokio::test]
     async fn a_job_that_stopped_reporting_does_not_block_forever() {
         let mut app = app_with_row();
         app.busy = true;
@@ -1774,7 +1837,8 @@ mod tests {
 
     #[tokio::test]
     async fn mode_change_asks_for_a_full_repaint() {
-        let mut app = app_with_row(); // engine is None: the form is on screen
+        // Test: engine is None, so the form is on screen.
+        let mut app = app_with_row();
         assert!(!app.need_clear);
 
         let opts = sqlx::sqlite::SqliteConnectOptions::from_str("sqlite::memory:").unwrap();        let pool = sqlx::sqlite::SqlitePoolOptions::new()

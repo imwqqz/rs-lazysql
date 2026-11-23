@@ -12,6 +12,8 @@ sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio
 tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "time"] }
 toml = "1.1.8"
 tui-textarea = "0.7.0"
+# Already in the tree through ratatui; used for display width, not char count.
+unicode-width = "0.2"
 
 # clippy.toml sets the threshold to 7, so 8 or more fails the build.
 [lints.clippy]

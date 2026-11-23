@@ -3,21 +3,22 @@ use ratatui::widgets::{Cell, Paragraph, Row, Table, TableState};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ui;
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Default)]
 pub struct PendingUi {
-    /// pk cell text -> col name -> (orig, new)
+    /// Note: pk cell text -> col name -> (orig, new)
     pub edits: BTreeMap<String, BTreeMap<String, (String, String)>>,
     pub deletes: BTreeSet<String>,
-    /// pending inserts, each carrying the pk draft typed onto it
+    /// Note: pending inserts, each carrying the pk draft typed onto it
     pub drafts: Vec<String>,
 }
 
 #[derive(Default)]
 pub struct GridState {
-    /// (row into rows (+drafts), col into cols)
+    /// Note: (row into rows (+drafts), col into cols)
     pub sel: (usize, usize),
-    /// first scrolled column (1 or more: column 0 is frozen)
+    /// Note: first scrolled column (1 or more: column 0 is frozen)
     pub col_off: usize,
     pub table_state: TableState,
 }
@@ -49,10 +50,11 @@ fn col_widths(cols: &[String], rows: &[Vec<String>]) -> Vec<usize> {
     cols.iter()
         .enumerate()
         .map(|(i, c)| {
-            let mut w = c.chars().count();
+            // Note: display width, not char count: a wide character takes two columns
+            let mut w = c.width();
             for r in rows {
                 if let Some(v) = r.get(i) {
-                    w = w.max(v.chars().count());
+                    w = w.max(v.width());
                 }
             }
             (w + 2).min(35)
@@ -247,9 +249,16 @@ mod tests {
             .collect()
     }
 
-    // the selection must stay inside the window; a regression only shows on screen
+    // Test: the selection must stay inside the window; a regression only shows on screen
     fn inside(win: (usize, usize), sel: usize) -> bool {
         win.0 <= sel && sel < win.1 && win.1 > win.0
+    }
+
+    #[test]
+    fn a_wide_character_takes_two_columns() {
+        // Test: three CJK characters are six terminal columns, plus two of padding
+        assert_eq!(col_widths(&["日本語".into()], &[]), vec![8]);
+        assert_eq!(col_widths(&["abc".into()], &[]), vec![5]);
     }
 
     #[test]
