@@ -94,7 +94,7 @@ mod tests {
     #[test]
     fn history_round_trips_multiline_sql() {
         let path =
-            std::env::temp_dir().join(format!("ru-sqlmux-history-{}.txt", std::process::id()));
+            std::env::temp_dir().join(format!("ru-lazysql-history-{}.txt", std::process::id()));
         let _ = std::fs::remove_file(&path);
 
         write_history(&path, "select 1");

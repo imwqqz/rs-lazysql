@@ -1512,7 +1512,7 @@ mod tests {
     async fn sqlite_file_path_roundtrip() {
         // Test: A real path must open through Engine::connect, not URL parsing.
         let dir = std::env::temp_dir();
-        let file = dir.join(format!("ru-sqlmux-test-{}.db", std::process::id()));
+        let file = dir.join(format!("ru-lazysql-test-{}.db", std::process::id()));
         let dsn = file.to_string_lossy().to_string();
         let _ = std::fs::remove_file(&file);
         assert!(crate::config::Conn::from_dsn(&dsn).is_err(), "missing file is refused");
@@ -1541,7 +1541,7 @@ mod tests {
     async fn sqlite_scheme_creates_a_real_file() {
         // Test: A 0-byte file would be refused on the next bare open, so keep a real header.
         let dir = std::env::temp_dir();
-        let file = dir.join(format!("ru-sqlmux-new-{}.db", std::process::id()));
+        let file = dir.join(format!("ru-lazysql-new-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&file);
         let dsn = file.to_string_lossy().to_string();
 

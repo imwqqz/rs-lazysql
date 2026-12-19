@@ -1,5 +1,5 @@
 [package]
-name = "ru-sqlmux"
+name = "ru-lazysql"
 version = "0.1.0"
 edition = "2024"
 

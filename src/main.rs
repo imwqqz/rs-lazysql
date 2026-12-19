@@ -29,7 +29,7 @@ fn read_events(tx: std::sync::mpsc::Sender<Event>) {
 
 /// Note: Default profile from `connections.toml`, or the first one when nothing is marked
 /// `default`; its read-only and timeout flags come with it.
-fn ru_sqlmux_load_default() -> Result<config::ConnDef, String> {
+fn ru_lazysql_load_default() -> Result<config::ConnDef, String> {
     let defs = config::Conn::load_all()?;
     let at = defs.iter().position(|c| c.default.unwrap_or(false)).unwrap_or(0);
     defs.into_iter()
@@ -59,12 +59,13 @@ async fn main() -> std::io::Result<()> {
     std::thread::spawn(move || read_events(tx));
 
     let dsn = std::env::args().nth(1);
+    config::migrate_legacy();
     let (done_tx, done_rx) = tokio::sync::mpsc::unbounded_channel();
     let mut app = App::new(done_tx);
     match dsn {
         Some(dsn) => app.enqueue_connect(&dsn, None),
         None => {
-            if let Ok(def) = ru_sqlmux_load_default() {
+            if let Ok(def) = ru_lazysql_load_default() {
                 app.enqueue_connect(&def.dsn, Some(&def));
             }
         }
