@@ -148,17 +148,38 @@ impl Conn {
 }
 
 pub fn config_dir() -> PathBuf {
+    config_root("ru-lazysql")
+}
+
+fn config_root(name: &str) -> PathBuf {
     if let Ok(home) = std::env::var("HOME")
         && !home.is_empty()
     {
-        return PathBuf::from(home).join(".config").join("ru-sqlmux");
+        return PathBuf::from(home).join(".config").join(name);
     }
     if let Ok(appdata) = std::env::var("APPDATA")
         && !appdata.is_empty()
     {
-        return PathBuf::from(appdata).join("ru-sqlmux");
+        return PathBuf::from(appdata).join(name);
     }
-    PathBuf::from(".config").join("ru-sqlmux")
+    PathBuf::from(".config").join(name)
+}
+
+pub fn migrate_legacy() {
+    migrate_from(&config_root("ru-sqlmux"), &config_dir());
+}
+
+fn migrate_from(old: &Path, new: &Path) {
+    for name in ["connections.toml", "history.txt"] {
+        let src = old.join(name);
+        let dst = new.join(name);
+        if !dst.exists() && src.is_file() {
+            if let Some(dir) = dst.parent() {
+                let _ = fs::create_dir_all(dir);
+            }
+            let _ = fs::copy(&src, &dst);
+        }
+    }
 }
 
 fn host_of(dsn: &str) -> &str {
@@ -241,6 +262,32 @@ mod tests {
     }
 
     #[test]
+    fn legacy_files_are_copied_without_overwriting() {
+        let base = std::env::temp_dir().join(format!("ru-lazysql-migrate-{}", std::process::id()));
+        let old = base.join("old");
+        let new = base.join("new");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("connections.toml"), "old").unwrap();
+        fs::write(old.join("history.txt"), "select 1").unwrap();
+
+        migrate_from(&old, &new);
+        assert_eq!(fs::read_to_string(new.join("connections.toml")).unwrap(), "old");
+        assert_eq!(fs::read_to_string(new.join("history.txt")).unwrap(), "select 1");
+
+        fs::write(new.join("connections.toml"), "new").unwrap();
+        fs::remove_file(new.join("history.txt")).unwrap();
+        migrate_from(&old, &new);
+        assert_eq!(fs::read_to_string(new.join("connections.toml")).unwrap(), "new");
+        assert_eq!(fs::read_to_string(new.join("history.txt")).unwrap(), "select 1");
+
+        migrate_from(&base.join("missing"), &base.join("none"));
+        assert!(!base.join("none").exists());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn kinds() {
         assert_eq!(Conn::from_dsn("postgres://h/db").unwrap().kind, EngineKind::Postgres);
         assert_eq!(Conn::from_dsn("mysql://u:p@h/db").unwrap().kind, EngineKind::MySql);
@@ -259,7 +306,7 @@ mod tests {
     #[test]
     fn bare_path_must_already_exist() {
         let dir = std::env::temp_dir();
-        let file = dir.join(format!("ru-sqlmux-cfg-{}.db", std::process::id()));
+        let file = dir.join(format!("ru-lazysql-cfg-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&file);
         let dsn = file.to_string_lossy().to_string();
 
@@ -276,8 +323,8 @@ mod tests {
     #[test]
     fn rejects_files_that_are_not_databases() {
         let dir = std::env::temp_dir();
-        let empty = dir.join(format!("ru-sqlmux-empty-{}.db", std::process::id()));
-        let text = dir.join(format!("ru-sqlmux-text-{}.db", std::process::id()));
+        let empty = dir.join(format!("ru-lazysql-empty-{}.db", std::process::id()));
+        let text = dir.join(format!("ru-lazysql-text-{}.db", std::process::id()));
 
         // Test: a zero byte file is what an accidental "touch a" leaves behind
         std::fs::File::create(&empty).unwrap();
@@ -315,7 +362,7 @@ mod tests {
         // Test: drive letters and backslashes must survive, so the path is handed to the driver
         // as a path, not parsed as a URL
         let dir = std::env::temp_dir();
-        let file = dir.join(format!("ru-sqlmux-path-{}.db", std::process::id()));
+        let file = dir.join(format!("ru-lazysql-path-{}.db", std::process::id()));
         write_sqlite_header(&file);
         let c = Conn::from_dsn(&file.to_string_lossy()).unwrap();
         assert!(!c.memory);
@@ -345,8 +392,8 @@ mod tests {
     #[test]
     fn env_expand() {
         // Test: Rust 2024: env mutation is unsafe (process-global)
-        unsafe { std::env::set_var("RUSQLMUX_TEST_PW", "s3cret") };
-        let c = Conn::from_dsn("mysql://u:env:RUSQLMUX_TEST_PW@h/db").unwrap();
+        unsafe { std::env::set_var("RULAZYSQL_TEST_PW", "s3cret") };
+        let c = Conn::from_dsn("mysql://u:env:RULAZYSQL_TEST_PW@h/db").unwrap();
         assert_eq!(c.url, "mysql://u:s3cret@h/db");
         assert!(Conn::from_dsn("mysql://u:env:NOPE_XYZ_42@h/db").is_err());
     }
@@ -354,8 +401,8 @@ mod tests {
     #[test]
     fn env_marker_at_the_end_of_the_dsn() {
         // Test: no @, / or whitespace after the marker: the old slice ran past the end
-        unsafe { std::env::set_var("RUSQLMUX_TAIL_PW", "pw") };
-        let c = Conn::from_dsn("postgres://u@h/db?password=env:RUSQLMUX_TAIL_PW").unwrap();
+        unsafe { std::env::set_var("RULAZYSQL_TAIL_PW", "pw") };
+        let c = Conn::from_dsn("postgres://u@h/db?password=env:RULAZYSQL_TAIL_PW").unwrap();
         assert!(c.url.ends_with("password=pw"), "{}", c.url);
     }
 

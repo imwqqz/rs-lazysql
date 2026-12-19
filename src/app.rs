@@ -81,7 +81,6 @@ pub enum Done {
         label: String,
         notice: Option<String>,
     },
-    /// Note: `opened` re-opens the table that was on screen
     Refreshed {
         tables: Vec<String>,
         opened: Option<OpenPayload>,
@@ -108,16 +107,13 @@ pub struct App {
     pub engine: Option<Arc<Engine>>,
     done_tx: tokio::sync::mpsc::UnboundedSender<(u64, Done)>,
     pub busy: bool,
-    /// Note: Start of the in-flight job, for the stall watchdog.
     busy_since: Option<std::time::Instant>,
     /// Note: The in-flight job's budget, which may differ from the profile's (connect).
     job_budget: std::time::Duration,
     /// Note: The in-flight job, kept so C-g can stop it.
     job: Option<tokio::task::JoinHandle<()>>,
-    /// Note: Current job id; a result with a stale id is dropped.
     job_id: u64,
     job_seq: u64,
-    /// Note: Why the last key was refused; drawn only while `busy`.
     busy_note: String,
     tables: Vec<String>,
     filt_in: Option<String>,
@@ -1559,9 +1555,7 @@ mod tests {
     async fn save_result_keeps_edits_typed_while_it_ran() {
         let mut app = app_with_row();
         let mut row = std::collections::BTreeMap::new();
-        // Test: the job wrote this one, so it is consumed
         row.insert("name".to_string(), ("a".to_string(), "saved".to_string()));
-        // Test: this one was typed while the job ran: kept, re-based on the saved value
         row.insert("score".to_string(), ("1".to_string(), "3".to_string()));
         app.pending.edits.insert("1".into(), row);
         app.pending.drafts = vec!["7".into(), "8".into()];
@@ -1593,7 +1587,6 @@ mod tests {
             ghosts: 0,
         });
 
-        // Test: kept, and compared against what the server now holds ("first")
         assert_eq!(app.pending.edits["1"]["name"], ("first".to_string(), "second".to_string()));
     }
 
@@ -1639,12 +1632,10 @@ mod tests {
     #[tokio::test]
     async fn a_stopped_jobs_result_cannot_clear_the_next_job() {
         let mut app = app_with_row();
-        // Test: the job the user stops.
         let stale = app.fresh_job_id();
         app.busy = true;
         app.busy_since = Some(std::time::Instant::now());
         app.abort_job();
-        // Test: the next job takes a newer id.
         app.busy = true;
         app.busy_since = Some(std::time::Instant::now());
 
@@ -1837,7 +1828,6 @@ mod tests {
 
     #[tokio::test]
     async fn mode_change_asks_for_a_full_repaint() {
-        // Test: engine is None, so the form is on screen.
         let mut app = app_with_row();
         assert!(!app.need_clear);
 

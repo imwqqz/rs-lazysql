@@ -62,7 +62,6 @@ fn timeout_msg(budget: std::time::Duration) -> String {
     )
 }
 
-/// Note: `$N` on Postgres, `?` elsewhere.
 fn ph(k: EngineKind, i: usize) -> String {
     match k {
         EngineKind::Postgres => format!("${i}"),
@@ -214,7 +213,6 @@ async fn pg_query_rows(p: &sqlx::PgPool, sql: &str, kw: &str) -> Result<RunResul
     let names = pg_column_names(p, sql).await?;
     let cast_sql = pg_cast_sql(&names, sql);
     let rs = qs!(&cast_sql).fetch_all(p).await.map_err(e)?;
-    // Note: `names` keeps the headers when the result has no rows
     Ok(RunResult { cols: names, rows: cast_pg(&rs), ok: None })
 }
 
@@ -1512,7 +1510,7 @@ mod tests {
     async fn sqlite_file_path_roundtrip() {
         // Test: A real path must open through Engine::connect, not URL parsing.
         let dir = std::env::temp_dir();
-        let file = dir.join(format!("ru-sqlmux-test-{}.db", std::process::id()));
+        let file = dir.join(format!("ru-lazysql-test-{}.db", std::process::id()));
         let dsn = file.to_string_lossy().to_string();
         let _ = std::fs::remove_file(&file);
         assert!(crate::config::Conn::from_dsn(&dsn).is_err(), "missing file is refused");
@@ -1541,7 +1539,7 @@ mod tests {
     async fn sqlite_scheme_creates_a_real_file() {
         // Test: A 0-byte file would be refused on the next bare open, so keep a real header.
         let dir = std::env::temp_dir();
-        let file = dir.join(format!("ru-sqlmux-new-{}.db", std::process::id()));
+        let file = dir.join(format!("ru-lazysql-new-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&file);
         let dsn = file.to_string_lossy().to_string();
 
