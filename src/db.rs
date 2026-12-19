@@ -62,7 +62,6 @@ fn timeout_msg(budget: std::time::Duration) -> String {
     )
 }
 
-/// Note: `$N` on Postgres, `?` elsewhere.
 fn ph(k: EngineKind, i: usize) -> String {
     match k {
         EngineKind::Postgres => format!("${i}"),
@@ -214,7 +213,6 @@ async fn pg_query_rows(p: &sqlx::PgPool, sql: &str, kw: &str) -> Result<RunResul
     let names = pg_column_names(p, sql).await?;
     let cast_sql = pg_cast_sql(&names, sql);
     let rs = qs!(&cast_sql).fetch_all(p).await.map_err(e)?;
-    // Note: `names` keeps the headers when the result has no rows
     Ok(RunResult { cols: names, rows: cast_pg(&rs), ok: None })
 }
 
